@@ -6,6 +6,7 @@ local summary_fields = {
     "deck_key", "deck_set", "deck_name", "stake", "seed", "seeded", "challenge",
     "start_ante", "final_ante", "final_round", "win_ante", "best_hand_score",
     "endless_reached", "blind_key", "blind_name", "blind_fallback",
+    "unplayed",
 }
 
 local active_slot, index, index_is_current, saved

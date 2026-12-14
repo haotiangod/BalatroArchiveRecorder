@@ -252,6 +252,9 @@ local function abandon_open_runs(a)
                 local stamp = now_text()
                 backfill_final_from_nodes(full)
                 full.status, full.result = "abandoned", "abandoned"
+                -- 没进过任何盲注（没有节点）的局是刷开局时的纯重开，只在界面上默认隐藏；
+                -- 选过/跳过盲注的局仍按弃局处理。这个字段只补充，不改变原来的 abandoned 结果。
+                full.unplayed = type(full.nodes) ~= "table" or #full.nodes == 0
                 full.finished_at, full.updated_at = full.finished_at or stamp, stamp
                 upsert_run(full)
             end
@@ -572,10 +575,15 @@ local function snapshot_final_state(current)
     current.hand_levels = {}
     for key, hand in pairs(G.GAME.hands or {}) do
         if type(hand) == "table" then
+            local visible
+            if type(hand.visible) == 'boolean' then visible = hand.visible end
             current.hand_levels[#current.hand_levels + 1] = {
                 key = hand.key or key,
                 level = tonumber(hand.level) or 1,
+                chips = tonumber(hand.chips),
+                mult = tonumber(hand.mult),
                 played = tonumber(hand.played) or 0,
+                visible = visible,
                 order = tonumber(hand.order) or 99
             }
         end
@@ -688,6 +696,8 @@ local function begin_blind()
         at = now_text()
     }
     mark_changed(current, #current.nodes)
+    -- 进行中的局也保留当前牌组/牌型/优惠券，中途重开时不至于只剩开局快照。
+    pcall(snapshot_final_state, current)
     -- Fallback win (user decision, 2026-12-05): reaching act 9 means the act-8 boss was cleared.
     -- win_game() stays the primary signal; this covers the paths where it never runs (a console
     -- jump, a mod that skips the win screen, an odd blind_on_deck at the time end_round fires).
@@ -757,6 +767,7 @@ local function begin_skipped_blind(tag)
         at = now_text()
     }
     mark_changed(current, #nodes)
+    pcall(snapshot_final_state, current)
     current.updated_at = now_text()
     upsert_run(current)
 end
@@ -982,6 +993,19 @@ end
 local original_game_start_run = Game and Game.start_run
 if original_game_start_run then
     function Game:start_run(args)
+        -- 新开一局前先给上一局拍最后一张状态快照。原版 start_run 会替换 G.GAME，
+        -- 等它返回后再标记 abandoned 时，牌组、牌型等级和优惠券已经取不到了。
+        if not (args and args.savetext) then
+            local outgoing = current_run_record()
+            if outgoing and outgoing.status == "in_progress" then
+                local ok, err = pcall(function()
+                    snapshot_final_state(outgoing)
+                    outgoing.updated_at = now_text()
+                    upsert_run(outgoing)
+                end)
+                if not ok then print("[ArchiveRecorder] abandon snapshot failed: " .. tostring(err)) end
+            end
+        end
         local result = original_game_start_run(self, args)
         if G and G.GAME then
             -- Any run start clears the win guard. "Continue" (savetext) reuses the loaded record
@@ -997,7 +1021,16 @@ if original_game_start_run then
                 G.GAME[CURRENT_KEY] = checkpoint
                 upsert_run(checkpoint)
             elseif not args or not args.savetext then
-                create_new_run_record()
+                local created = create_new_run_record()
+                if created then
+                    -- 开局也要写入初始牌组、牌型等级和自带优惠券，之后中途重开也能显示。
+                    local ok, err = pcall(function()
+                        snapshot_final_state(created)
+                        created.updated_at = now_text()
+                        upsert_run(created)
+                    end)
+                    if not ok then print("[ArchiveRecorder] initial snapshot failed: " .. tostring(err)) end
+                end
             else
                 G.GAME[CURRENT_KEY] = nil
                 create_new_run_record()
